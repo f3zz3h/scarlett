@@ -137,6 +137,23 @@ namespace Scarlett.Services.Downloads
             return job;
         }
 
+        /// <summary>
+        /// <see cref="Start"/> from any thread: the queue is the UI thread's, so the job is added there. For a launch that
+        /// finds out on a pool thread that its game needs an update first.
+        /// </summary>
+        internal static Task<DownloadJob> StartAsync(StoreItem item)
+        {
+            if (_ui == null || _ui.HasThreadAccess) return Task.FromResult(Start(item));
+            var done = new TaskCompletionSource<DownloadJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_ui.TryEnqueue(() =>
+            {
+                try { done.SetResult(Start(item)); }
+                catch (Exception ex) { done.SetException(ex); }
+            }))
+                done.SetException(new InvalidOperationException("The download queue isn't running"));
+            return done.Task;
+        }
+
         private static bool _held;
 
         /// <summary>

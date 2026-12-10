@@ -146,11 +146,14 @@ namespace Scarlett.Surfaces
                 // Compare by key: the library refreshes while a game starts (last played changes), which
                 // replaces the Game objects; that must not end the loading screen.
                 bool Still() => launchId == _launchId && _launching && _gamePage.IsOpen && _gamePage.LaunchGame?.Key == g.Key;
-                while (Still() && monitor.Elapsed < limit)
+                // A store updating the game can take far longer than a start: the wait only counts from when it ends.
+                var deadline = DateTime.UtcNow + limit;
+                while (Still() && DateTime.UtcNow < deadline)
                 {
                     await Task.Delay(350);
                     var stage = await Task.Run(monitor.Poll);
                     if (!Still()) break;
+                    if (monitor.Updating) deadline = DateTime.UtcNow + limit;
                     if (stage.Failure != null)
                     {
                         failure = stage.Failure;

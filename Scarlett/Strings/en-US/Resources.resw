@@ -5370,6 +5370,26 @@
     <value>Updating {0}…</value>
     <comment>LaunchMonitor.cs</comment>
   </data>
+  <data name="SteamPausedTheUpdateOf0" xml:space="preserve">
+    <value>Steam paused the update of {0}</value>
+    <comment>LaunchMonitor.cs — loading screen, while a Steam game's update is paused before it starts</comment>
+  </data>
+  <data name="0NeedsAnUpdateWaitingForSteam" xml:space="preserve">
+    <value>{0} needs an update · waiting for Steam to start it</value>
+    <comment>LaunchMonitor.cs — loading screen</comment>
+  </data>
+  <data name="LaunchNoInternet" xml:space="preserve">
+    <value>No internet connection</value>
+    <comment>LaunchMonitor.cs — added to the loading screen's stage when the launch is taking a while offline</comment>
+  </data>
+  <data name="LaunchLimitedInternet" xml:space="preserve">
+    <value>Limited internet connection</value>
+    <comment>LaunchMonitor.cs — added to the loading screen's stage: connected, but Windows can't reach the internet properly</comment>
+  </data>
+  <data name="LaunchUpdateNeedsInternet" xml:space="preserve">
+    <value>The update needs an internet connection</value>
+    <comment>LaunchMonitor.cs — added to the loading screen's stage when a game is updating with no or limited internet</comment>
+  </data>
   <data name="Loading0" xml:space="preserve">
     <value>Loading {0}…</value>
     <comment>LaunchMonitor.cs</comment>

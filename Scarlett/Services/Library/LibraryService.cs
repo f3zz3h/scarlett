@@ -85,6 +85,47 @@ namespace Scarlett.Services.Library
             return g;
         }
 
+        /// <summary>
+        /// Start an Epic game with Legendary. When Legendary won't because the game is out of date, update it in
+        /// Scarlett's download queue (the loading screen shows its progress) and start it after; when it can't sign in
+        /// with no internet to reach, start it offline. Anything else falls back to the Epic launcher, as before.
+        /// </summary>
+        private static async Task LaunchWithLegendaryAsync(Game game)
+        {
+            try
+            {
+                var (code, output) = await Downloads.Legendary.RunAsync($"launch {game.SourceId}");
+                if (code == 0) return;
+                if (LaunchUpdates.LegendaryOutOfDate(output))
+                {
+                    DebugLogger.Log($"[Library] {game.Name} is out of date: updating it with Legendary before it starts");
+                    var job = await Downloads.DownloadManager.StartAsync(new StoreItem { Id = game.SourceId, Title = game.Name, Source = GameSource.Epic });
+                    while (job.Active) await Task.Delay(1000);
+                    if (job.State != Downloads.DownloadState.Done)
+                    {
+                        // The loading screen says the update failed; the Epic launcher would only try the same update.
+                        DebugLogger.Log($"[Library] {game.Name}: update ended {job.State}, not starting it");
+                        return;
+                    }
+                    (code, output) = await Downloads.Legendary.RunAsync($"launch {game.SourceId}");
+                    if (code == 0) return;
+                }
+                else if (LaunchUpdates.RetryOffline(output, LaunchMonitor.CurrentReach()))
+                {
+                    DebugLogger.Log($"[Library] {game.Name}: Epic sign-in failed with no internet; starting it offline");
+                    (code, output) = await Downloads.Legendary.RunAsync($"launch {game.SourceId} --offline");
+                    if (code == 0) return;
+                }
+                DebugLogger.Log($"[Library] Legendary launch failed: {LastLine(output)}");
+            }
+            catch (Exception ex) { DebugLogger.Log($"[Library] Legendary launch failed: {ex.Message}"); }
+            if (game.LaunchKind == LaunchKind.Uri)
+                _ = Windows.System.Launcher.LaunchUriAsync(new Uri(game.LaunchTarget));
+        }
+
+        private static string LastLine(string? text) =>
+            text?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "";
+
         /// <summary>Start a game or app you added by hand with another program. Everything else about it is kept.</summary>
         public static void ChangeManualProgram(Game g, LaunchKind kind, string target)
         {
@@ -204,15 +245,7 @@ namespace Scarlett.Services.Library
                     Changed?.Invoke();
                     return null;
                 }
-                _ = Downloads.Legendary.RunAsync($"launch {game.SourceId}").ContinueWith(t =>
-                {
-                    if (t.IsFaulted || t.Result.Code != 0)
-                    {
-                        DebugLogger.Log("[Library] Legendary launch failed");
-                        if (game.LaunchKind == LaunchKind.Uri)
-                            _ = Windows.System.Launcher.LaunchUriAsync(new Uri(game.LaunchTarget));
-                    }
-                });
+                _ = LaunchWithLegendaryAsync(game);
                 Changed?.Invoke();
                 return null;
             }

@@ -5,6 +5,15 @@ release tags are `v<version>` (for example `v0.1.0`), which the in-app update ch
 
 ## Unreleased
 
+- **The loading screen says when a game is updating, and when there's no internet.** A Steam game that Steam was
+  updating before it started sat on "Steam is getting the game ready" with no sign of progress; the loading screen now
+  says it's updating, how far along it is, and when Steam has paused or not yet started the update. An Epic game that
+  was out of date quietly fell back to the Epic launcher, which updated it out of sight: Scarlett now updates it in
+  **Library → Downloads**, shows the progress on the loading screen and starts the game when it's done. When Epic's
+  sign-in fails with no internet, the game is started offline. A launch that takes a while with no or limited
+  internet says so, and an update that can't download says it needs the internet. The loading screen also waits for
+  an update however long it takes, instead of giving up after ten minutes.
+
 ## 0.2.3 (2026-12-09)
 
 - **The tabs at the top are icons, and switching between them is much quicker.** Home, Library, Store and Friends are

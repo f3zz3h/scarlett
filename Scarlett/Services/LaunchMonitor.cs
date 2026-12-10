@@ -3,6 +3,7 @@ using Scarlett.Models;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -160,7 +161,28 @@ namespace Scarlett.Services
         /// </summary>
         public string? GameProgram { get; private set; }
 
+        /// <summary>
+        /// The store is updating the game before it starts (Xbox's install queue, Steam, or an Epic update Scarlett
+        /// started): as of the last <see cref="Poll"/>. The loading screen waits as long as this lasts.
+        /// </summary>
+        public bool Updating { get; private set; }
+
+        /// <summary>
+        /// What the launch is doing now, with a line about the connection when it is missing and the launch is
+        /// waiting on a store (an update can't download, a sign-in can't finish).
+        /// </summary>
         public LaunchStage Poll()
+        {
+            var stage = PollStage();
+            if (stage.GameWindow != IntPtr.Zero || stage.Failure != null || _game.IsApp
+                || _game.Source is GameSource.Manual or GameSource.Emulated)
+                return stage;
+            return LaunchUpdates.NetworkHintKey(Reach(), Elapsed, Updating || _updateDue) is string key
+                ? stage with { Text = stage.Text + "  ·  " + L10n.Get(key) }
+                : stage;
+        }
+
+        private LaunchStage PollStage()
         {
             var all = Snapshot();
             // An app is whatever it runs; the not-the-game list is for helpers in a game's folder.
@@ -196,7 +218,17 @@ namespace Scarlett.Services
             if (update is { Error: int error })
                 return new LaunchStage(L10n.Get("UpdateFailed"), 0, IntPtr.Zero, null,
                     Failure: L10n.Format("0CouldnTUpdate1", _game.Name, Scarlett.Services.Downloads.XboxInstaller.StoreError(error)));
-            bool updating = update != null;
+            // An Epic update Scarlett started because Legendary wouldn't start an out-of-date game: its progress, and
+            // its failure.
+            var job = UpdateJob();
+            if (job is { State: Downloads.DownloadState.Failed })
+                return new LaunchStage(L10n.Get("UpdateFailed"), 0, IntPtr.Zero, null,
+                    Failure: L10n.Format("0CouldnTUpdate1", _game.Name, job.Message ?? L10n.Get("SomethingWentWrong")));
+            // An installed Steam game that Steam is updating, or has an update due for, before it starts.
+            var steam = gamePids.Count == 0 ? SteamUpdate() : null;
+            bool updating = update != null || job != null || steam is { Running: true };
+            Updating = updating;
+            _updateDue = updating || steam is { Needed: true };
 
             // The game (or Xbox's launch screen) ran and closed without the game's window appearing: it crashed,
             // or showed an error and quit.
@@ -217,6 +249,16 @@ namespace Scarlett.Services
             if (update is { } u)
                 return new LaunchStage(L10n.Format("Updating0", _game.Name) + (u.Percent > 0 ? $" {u.Percent / 100:P0}" : ""),
                     0.15 + 0.6 * u.Percent / 100, IntPtr.Zero, prompt);
+            if (job is { } j)
+                return new LaunchStage(L10n.Format("Updating0", _game.Name) + "  ·  " + j.Status,
+                    0.15 + 0.6 * j.Progress, IntPtr.Zero, prompt);
+            if (steam is { Running: true } s)
+                return new LaunchStage(L10n.Format("Updating0", _game.Name) + (s.Fraction is double sf ? $" {sf:P0}" : ""),
+                    0.15 + 0.6 * (s.Fraction ?? 0), IntPtr.Zero, prompt);
+            if (steam is { Paused: true })
+                return new LaunchStage(L10n.Format("SteamPausedTheUpdateOf0", _game.Name), 0.15, IntPtr.Zero, prompt);
+            if (steam is { Needed: true })
+                return new LaunchStage(L10n.Format("0NeedsAnUpdateWaitingForSteam", _game.Name), 0.15, IntPtr.Zero, prompt);
 
             var ac = AntiCheats.FirstOrDefault(a => Process.GetProcessesByName(a.Process).Length > 0);
             if (gamePids.Count > 0 && ac.Name != null) return new LaunchStage(L10n.Format("Starting0", ac.Name), 0.65, IntPtr.Zero, prompt);
@@ -614,6 +656,90 @@ namespace Scarlett.Services
         }
 
         private static string FirstLine(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+
+        /// <summary>An update was due or under way at the last poll (Steam may not have started it yet).</summary>
+        private bool _updateDue;
+        /// <summary>The download job seen running for this game during this launch.</summary>
+        private Downloads.DownloadJob? _updateJob;
+        private SteamUpdateState? _steamUpdate;
+        private DateTime _steamReadAt;
+        private NetworkReach _reach = NetworkReach.Unknown;
+        private DateTime _reachReadAt;
+
+        /// <summary>
+        /// Scarlett's download job for this Epic game (an update started because Legendary wouldn't start the game):
+        /// while it runs, or once it failed after running during this launch. Null when there's none.
+        /// </summary>
+        private Downloads.DownloadJob? UpdateJob()
+        {
+            if (_game.Source != GameSource.Epic || string.IsNullOrEmpty(_game.SourceId)) return null;
+            try
+            {
+                var job = Downloads.DownloadManager.Jobs.ToArray()
+                    .LastOrDefault(j => j.Source == GameSource.Epic && j.Item.Id.Equals(_game.SourceId, StringComparison.OrdinalIgnoreCase));
+                if (job is { Active: true }) return _updateJob = job;
+                if (job != null && ReferenceEquals(job, _updateJob) && job.State == Downloads.DownloadState.Failed) return job;
+            }
+            catch (ArgumentException) { }          // the queue changed while it was read: next poll
+            catch (InvalidOperationException) { }
+            return null;
+        }
+
+        /// <summary>This Steam game's update from its appmanifest, read at most every 2 s. Null when there's none.</summary>
+        private SteamUpdateState? SteamUpdate()
+        {
+            if (_game.Source != GameSource.Steam || string.IsNullOrEmpty(_game.SourceId)) return null;
+            if (DateTime.UtcNow < _steamReadAt) return _steamUpdate;
+            _steamReadAt = DateTime.UtcNow.AddSeconds(2);
+            SteamUpdateState? now = null;
+            try
+            {
+                foreach (var dir in Library.GameSources.SteamAppsFolders())
+                {
+                    var path = Path.Combine(dir, $"appmanifest_{_game.SourceId}.acf");
+                    if (!File.Exists(path)) continue;
+                    now = LaunchUpdates.Steam(Downloads.SteamRemoteData.ManifestFields(File.ReadAllText(path)));
+                    break;
+                }
+            }
+            catch (IOException) { return _steamUpdate; }   // Steam is writing it: keep the last state
+            catch (UnauthorizedAccessException) { return _steamUpdate; }
+            if (now != _steamUpdate)
+                DebugLogger.Log($"[Launch] {_game.Name}: Steam update {(now == null ? "none" : $"needed {now.Needed}, running {now.Running}, paused {now.Paused}, {now.Fraction:P0}")}");
+            return _steamUpdate = now;
+        }
+
+        /// <summary>The connection, read at most every 5 s.</summary>
+        private NetworkReach Reach()
+        {
+            if (DateTime.UtcNow < _reachReadAt) return _reach;
+            _reachReadAt = DateTime.UtcNow.AddSeconds(5);
+            var now = CurrentReach();
+            if (now != _reach) DebugLogger.Log($"[Launch] {_game.Name}: network {now}");
+            return _reach = now;
+        }
+
+        /// <summary>How far this PC can reach right now, from the connection Windows uses for the internet.</summary>
+        public static NetworkReach CurrentReach()
+        {
+            try
+            {
+                var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+                if (profile == null) return NetworkReach.None;
+                return profile.GetNetworkConnectivityLevel() switch
+                {
+                    Windows.Networking.Connectivity.NetworkConnectivityLevel.InternetAccess => NetworkReach.Internet,
+                    Windows.Networking.Connectivity.NetworkConnectivityLevel.ConstrainedInternetAccess => NetworkReach.Limited,
+                    Windows.Networking.Connectivity.NetworkConnectivityLevel.LocalAccess => NetworkReach.LocalOnly,
+                    _ => NetworkReach.None,
+                };
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log($"[Launch] network check failed: {ex.Message}");
+                return NetworkReach.Unknown;
+            }
+        }
 
         /// <summary>This Xbox game's update in Windows' install queue: progress, or the error it stopped with. Null when none.</summary>
         private (double Percent, int? Error)? XboxUpdate()
